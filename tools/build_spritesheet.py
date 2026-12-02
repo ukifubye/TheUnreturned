@@ -71,8 +71,12 @@ def main() -> None:
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(OUT, 'PNG', optimize=True, compress_level=9)
+    # WebP 有损：实测 q88 在游戏实际尺寸下与 PNG 不可区分，体积只有 1/4
+    webp = OUT.with_suffix('.webp')
+    sheet.save(webp, 'WEBP', quality=88, method=6)
 
     print(f'{OUT}  {sheet.width}x{sheet.height}  {OUT.stat().st_size / 1024:.0f} KB'
+          f'  |  {webp.name} {webp.stat().st_size / 1024:.0f} KB'
           f'（原始素材 {sum((src / f).stat().st_size for _, f in sum(ROWS, [])) / 1e6:.1f} MB）')
     print('\nconst SPRITE_RECTS = {')
     for key, r in rects.items():

@@ -18,7 +18,7 @@
 ├── index.html              # 版本入口（选版本、看操作说明）
 ├── beta/                   # Beta 版，自包含
 │   ├── index.html          # 游戏本体（单文件：内嵌 CSS + JS + Web Audio）
-│   └── images/sprites.png  # 唯一素材：7 个精灵拼成的图集，362 KB / 1 次请求
+│   └── images/            # sprites.webp（88 KB，主用）+ sprites.png（362 KB，兜底）
 ├── tools/build_spritesheet.py  # 从原始大图重采样并生成图集（可复现）
 ├── docs/产品开发文档.md      # 设计文档与完整版本历史（v0.1 → v0.23）
 ├── README.md
@@ -48,8 +48,9 @@ python3 -m http.server 8000   # 打开 http://localhost:8000
 
 加载慢的两个根因都处理掉了：
 
-1. **素材尺寸**：原图是 1328²～2048² 的 AI 出图，游戏里只画到 48～120 px。现在按「实际绘制尺寸 × 2.5～3」重采样（覆盖 2x/3x 屏），10.2 MB → 362 KB。
-2. **请求数**：原来是 7 张图逐个下载，国内访问 GitHub Pages 时每张都有 ~300 ms TTFB 且排队累加（实测 460→2900 ms 递增）。现在 7 个精灵拼成一张 `sprites.png`，**只发 1 次请求**；代码里用 `SPRITE_RECTS` 源矩形从图集裁切，接口与原来一致。
+1. **素材尺寸**：原图是 1328²～2048² 的 AI 出图，游戏里只画到 48～120 px。现在按「实际绘制尺寸 × 2.5～3」重采样（覆盖 2x/3x 屏），10.2 MB → 88 KB（WebP）/ 362 KB（PNG 兜底）。
+2. **请求数**：原来是 7 张图逐个下载，国内访问 GitHub Pages 时每张都有 ~300 ms TTFB 且排队累加（实测 460→2900 ms 递增）。现在 7 个精灵拼成一张图集，**只发 1 次请求**；代码里用 `SPRITE_RECTS` 源矩形从图集裁切。
+3. **格式**：主用 WebP（q88，实测在实际绘制尺寸下与 PNG 无法区分），不支持 WebP 的老浏览器 `onerror` 自动回退 PNG。
 
 改素材后重新生成图集（source 指向解压的 build 目录里的 `images/`，含 7 张原图）：
 

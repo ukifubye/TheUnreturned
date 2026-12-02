@@ -436,7 +436,9 @@
 
         // ==================== 图片加载（单张 sprite sheet，仅 1 次请求） ====================
         // 图集由 tools/build_spritesheet.py 生成：精灵先按实际绘制尺寸重采样，再拼成一张图
-        const SHEET_SRC = 'images/sprites.png';
+        // 主用 WebP（89 KB），老浏览器自动回退 PNG（362 KB）
+        const SHEET_WEBP = 'images/sprites.webp';
+        const SHEET_PNG  = 'images/sprites.png';
         const SPRITE_RECTS = {
             bossB:      [  4,   4, 300, 300],
             boss:       [312,   4, 300, 300],
@@ -446,25 +448,33 @@
             missileImg: [466, 312, 132, 132],
             laserImg:   [606, 312, 120, 120],
         };
-        const IMG = {};          // key -> 同一张图集（保持原接口语义）
+        let sheetImg = null;
         let sheetReady = false;
 
         function loadImages() {
             return new Promise((resolve) => {
-                const img = new Image();
-                img.onload = () => { sheetReady = img.naturalWidth > 0; resolve(); };
-                img.onerror = () => { sheetReady = false; resolve(); };
-                img.src = SHEET_SRC;
-                for (const key of Object.keys(SPRITE_RECTS)) IMG[key] = img;
+                const settle = (img) => {
+                    sheetImg = img;
+                    sheetReady = !!img && img.naturalWidth > 0;
+                    resolve();
+                };
+                const primary = new Image();
+                primary.onload = () => settle(primary);
+                primary.onerror = () => {          // WebP 不被支持 → 回退 PNG
+                    const fb = new Image();
+                    fb.onload = () => settle(fb);
+                    fb.onerror = () => settle(null);
+                    fb.src = SHEET_PNG;
+                };
+                primary.src = SHEET_WEBP;
             });
         }
 
         // 以 (0,0) 为中心绘制精灵，目标尺寸 w×h；图集未就绪时返回 false，调用方走备用画法
         function drawSprite(ctx, key, w, h) {
             const r = SPRITE_RECTS[key];
-            const img = IMG[key];
-            if (!sheetReady || !r || !img) return false;
-            ctx.drawImage(img, r[0], r[1], r[2], r[3], -w / 2, -h / 2, w, h);
+            if (!sheetReady || !sheetImg || !r) return false;
+            ctx.drawImage(sheetImg, r[0], r[1], r[2], r[3], -w / 2, -h / 2, w, h);
             return true;
         }
 
