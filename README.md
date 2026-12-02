@@ -20,7 +20,7 @@
 │   ├── index.html          # 游戏本体（单文件：内嵌 CSS + JS + Web Audio）
 │   └── images/            # sprites.webp（88 KB，主用）+ sprites.png（362 KB，兜底）
 ├── tools/build_spritesheet.py  # 从原始大图重采样并生成图集（可复现）
-├── docs/产品开发文档.md      # 设计文档与完整版本历史（v0.1 → v0.23）
+├── docs/产品开发文档.md      # 设计文档与完整版本历史（v0.1 → v0.24）
 ├── README.md
 ├── .nojekyll
 └── .gitignore
@@ -61,4 +61,16 @@ python3 tools/build_spritesheet.py /path/to/build/images
 
 ## 版本
 
-当前仓库内容为 **Beta v0.23（2026-08-05）**，变更细节见 `docs/产品开发文档.md`。
+当前仓库内容为 **Beta v0.24（2026-12-02）**，变更细节见 `docs/产品开发文档.md`。
+
+## 回归测试
+
+改完代码后跑一遍冒烟测试（32 项断言：崩溃点 / 输入层 / 双人碰撞 / 平衡 / BOSS 计分 / 关卡流转 / 重开绑定）：
+
+```bash
+python3 -m http.server 8000          # 打开 http://localhost:8000/beta/
+# F12 控制台 → 粘贴 tools/smoke_test.js 全文 → 回车
+```
+
+为什么用"直接调用 update()"而不是等真实帧：后台标签页的 rAF 会被浏览器节流，等待真实帧的测试不可靠；
+这套用例是确定性的，可直接定位到具体状态。
