@@ -196,7 +196,7 @@
     <div id="end-screen">
         <h1 id="end-title"></h1>
         <div class="score-text" id="end-score"></div>
-        <button id="end-btn" onclick="restartGame()"></button>
+        <button id="end-btn"></button>
     </div>
 
     <script>
@@ -219,20 +219,28 @@
         const DODGE_COOLDOWN = 3.0;
         const PLAYER_SHOOT_COOLDOWN = 0.25;
         const PLAYER_INITIAL_LIVES = 3;
+        const MAX_ARMOR = 5;                // 护甲上限基数（「能量甲」卡牌可提升）
+        const BOSS_SCORE = 200;             // 击杀 BOSS 的全队总分（双人按人数均分）
+        const DODGE_BONUS_MAX = 2.0;        // 翻滚时长加成上限（无敌最长 3.0s）
+        const DODGE_CD_REDUCTION_MAX = 1.5; // 翻滚冷却减少上限（冷却最低 1.5s）
+        const DODGE_MIN_GAP = 0.5;          // 翻滚结束到下次可翻滚的最小空窗（保证有破绽）
 
         // ==================== Roguelike 升级加成 ====================
-        let upgradeBonuses = {
-            dodgeBonus: 0,         // 翻滚时间加成(秒)
-            dodgeCDReduction: 0,   // 翻滚冷却减少(秒)
-            shieldBonus: 0,        // 护盾时间加成(秒)
-            speedPct: 0,           // 移速加成百分比
-            hpBonus: 0,            // 初始血量加成
-            armorBonus: 0,         // 护甲上限加成
-            fireRatePct: 0,        // 射速加成百分比
-            bulletSpeedPct: 0,     // 弹速加成百分比
-            powerupBdurationBonus: 0, // 攻击强化时间加成(秒)
-            laserUnlocked: false,  // L激光武器解锁
-        };
+        // 每位玩家独立的升级加成容器（卡牌只改这个对象；死亡会重置）
+        function createBonuses() {
+            return {
+                dodgeBonus: 0,         // 翻滚时间加成(秒)
+                dodgeCDReduction: 0,   // 翻滚冷却减少(秒)
+                shieldBonus: 0,        // 护盾时间加成(秒)
+                speedPct: 0,           // 移速加成百分比
+                hpBonus: 0,            // 初始血量加成
+                armorBonus: 0,         // 护甲上限加成
+                fireRatePct: 0,        // 射速加成百分比
+                bulletSpeedPct: 0,     // 弹速加成百分比
+                powerupBdurationBonus: 0, // 攻击强化时间加成(秒)
+                laserUnlocked: false,  // L激光武器解锁
+            };
+        }
 
         // 升级卡牌定义
         const ALL_UPGRADES = [
@@ -241,13 +249,13 @@
                 const cur = (DODGE_DURATION + b).toFixed(1);
                 const after = (DODGE_DURATION + b + 0.5).toFixed(1);
                 return `翻滚无敌 ${cur}s→${after}s`;
-            }, icon: '⏱',  apply: (p) => { p.bonuses.dodgeBonus += 0.5; } },
+            }, icon: '⏱',  apply: (p) => { p.bonuses.dodgeBonus = Math.min(DODGE_BONUS_MAX, p.bonuses.dodgeBonus + 0.5); } },
             { id: 'dodge_cd',     name: '翻滚冷却',  desc: (p) => {
                 const b = (p && p.bonuses) ? p.bonuses.dodgeCDReduction || 0 : 0;
                 const cur = (DODGE_COOLDOWN - b).toFixed(1);
                 const after = (DODGE_COOLDOWN - b - 0.5).toFixed(1);
                 return `翻滚冷却 ${cur}s→${after}s`;
-            }, icon: '⚡',  apply: (p) => { p.bonuses.dodgeCDReduction += 0.5; } },
+            }, icon: '⚡',  apply: (p) => { p.bonuses.dodgeCDReduction = Math.min(DODGE_CD_REDUCTION_MAX, p.bonuses.dodgeCDReduction + 0.5); } },
             { id: 'shield_up',    name: '护盾强化',  desc: (p) => {
                 const b = (p && p.bonuses) ? p.bonuses.shieldBonus || 0 : 0;
                 const cur = (SHIELD_DURATION + b).toFixed(1);
@@ -261,7 +269,10 @@
                 const cur = MAX_ARMOR + b;
                 const after = cur + 3;
                 return `护甲上限 ${cur}→${after}`;
-            }, icon: '🔰',  apply: (p) => { p.bonuses.armorBonus += 3; } },
+            }, icon: '🔰',  apply: (p) => {
+                p.bonuses.armorBonus += 3;
+                p.maxArmor = MAX_ARMOR + p.bonuses.armorBonus;   // 同步实际护甲上限（否则这张卡完全无效）
+            } },
             { id: 'fire_rate',    name: '速射',      desc: (p) => '射击频率 +20%',     icon: '🎯',  apply: (p) => { p.bonuses.fireRatePct += 20; } },
             { id: 'bullet_spd',   name: '弹速升级',  desc: (p) => '子弹飞行 +30%',     icon: '🚀',  apply: (p) => { p.bonuses.bulletSpeedPct += 30; } },
             { id: 'powerup_b',    name: '强化延长',  desc: (p) => {
@@ -282,7 +293,9 @@
         let waveCardPending = false;  // 波次清空后的待触发卡牌强化
         let laserCardUsed = false;   // 激光武器卡牌是否已被选择过（一次性）
         function getAvailableUpgrades() {
-            return ALL_UPGRADES.filter(c => c.id !== 'laser' || !laserCardUsed);
+            // 激光卡一次性：但只要场上已没人解锁激光（例如双人唯一持有者阵亡），就重新放回池子
+            const anyLaserHolder = players.some(p => p.bonuses && p.bonuses.laserUnlocked);
+            return ALL_UPGRADES.filter(c => c.id !== 'laser' || !laserCardUsed || !anyLaserHolder);
         }
         // 安全抽取卡牌：从可用卡池中随机取出所需数量，不足时从全部卡池补充
         function pickUpgradeCards(count = 4) {
@@ -321,14 +334,14 @@
         let upgradeSel = [null, null];  // upgradeSel[0]=P1, upgradeSel[1]=P2
         function resetUpgradeSel() {
             upgradeSel = [
-                { dir: '', timer: 0, cardIndex: null, done: false },
-                { dir: '', timer: 0, cardIndex: null, done: false },
+                { dir: '', timer: 0, cardIndex: null, done: false, needsRelease: true },
+                { dir: '', timer: 0, cardIndex: null, done: false, needsRelease: true },
             ];
         }
         // P1 方向键映射 (WASD), P2 方向键映射 (IJKL)
         const playerSelectKeys = [
-            { up: ['w','ArrowUp'], down: ['s','ArrowDown'], left: ['a','ArrowLeft'], right: ['d','ArrowRight'] },
-            { up: ['i'], down: ['k'], left: ['j'], right: ['l'] },
+            { up: ['KeyW','ArrowUp'], down: ['KeyS','ArrowDown'], left: ['KeyA','ArrowLeft'], right: ['KeyD','ArrowRight'] },
+            { up: ['KeyI'], down: ['KeyK'], left: ['KeyJ'], right: ['KeyL'] },
         ];
 
         // ==================== 音效系统 (Web Audio API) ====================
@@ -458,12 +471,15 @@
                     sheetReady = !!img && img.naturalWidth > 0;
                     resolve();
                 };
+                // 弱网兜底：5s 内既没 load 也没 error 也放行，避免永久黑屏
+                const guard = setTimeout(() => settle(null), 5000);
+                const settleOnce = (img) => { clearTimeout(guard); settle(img); };
                 const primary = new Image();
-                primary.onload = () => settle(primary);
+                primary.onload = () => settleOnce(primary);
                 primary.onerror = () => {          // WebP 不被支持 → 回退 PNG
                     const fb = new Image();
-                    fb.onload = () => settle(fb);
-                    fb.onerror = () => settle(null);
+                    fb.onload = () => settleOnce(fb);
+                    fb.onerror = () => settleOnce(null);
                     fb.src = SHEET_PNG;
                 };
                 primary.src = SHEET_WEBP;
@@ -479,9 +495,27 @@
         }
 
         // ==================== 输入处理 ====================
+        // 用 e.code（物理键位）：不受 CapsLock / Shift / 中文输入法影响
         const keys = {};
-        window.addEventListener('keydown', e => { keys[e.key] = true; e.preventDefault(); });
-        window.addEventListener('keyup', e => { keys[e.key] = false; e.preventDefault(); });
+        const DEV_MODE = new URLSearchParams(location.search).has('dev');   // 调试快捷键（1/2 跳关）只在 ?dev=1 下生效
+        const GAME_KEYS = new Set([
+            'KeyW','KeyA','KeyS','KeyD','KeyF','KeyG','KeyV','KeyC',
+            'KeyI','KeyJ','KeyK','KeyL','Semicolon','Quote','Slash','Period',
+            'Digit1','Digit2','ArrowUp','ArrowDown','ArrowLeft','ArrowRight',
+        ]);
+
+        window.addEventListener('keydown', e => {
+            if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
+            if (GAME_KEYS.has(e.code) && !e.ctrlKey && !e.metaKey && !e.altKey) e.preventDefault();
+            if (e.repeat) return;             // 忽略系统按键自动重复：长按技能键不会连续触发
+            keys[e.code] = true;
+        });
+        window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+        // 失焦 / 切标签页：清空按键，否则战机会带着"还按着"的方向一路飞出去
+        function clearAllKeys() { for (const k in keys) keys[k] = false; }
+        window.addEventListener('blur', clearAllKeys);
+        document.addEventListener('visibilitychange', () => { if (document.hidden) clearAllKeys(); });
 
         // ==================== 游戏状态 ====================
         let gameState = 'start'; // 'start' | 'playing' | 'gameover' | 'victory'
@@ -497,6 +531,7 @@
         let powerups = [];
         let particles = [];
         let laserBeams = [];   // D型/Boss激光光束
+        let floatingTexts = []; // 拾取提示飘字 {text, x, y, life, color}
         let boss = null;
         let wave = 0;
         let waveEnemiesSpawned = 0;
@@ -662,22 +697,11 @@
                 this.y = H * 0.7;
                 this.w = PLAYER_SIZE; this.h = PLAYER_SIZE;
                 // 独立升级加成（每个玩家独立）
-                this.bonuses = {
-                    dodgeBonus: upgradeBonuses.dodgeBonus,
-                    dodgeCDReduction: upgradeBonuses.dodgeCDReduction,
-                    shieldBonus: upgradeBonuses.shieldBonus,
-                    speedPct: upgradeBonuses.speedPct,
-                    hpBonus: upgradeBonuses.hpBonus,
-                    armorBonus: upgradeBonuses.armorBonus,
-                    fireRatePct: upgradeBonuses.fireRatePct,
-                    bulletSpeedPct: upgradeBonuses.bulletSpeedPct,
-                    powerupBdurationBonus: upgradeBonuses.powerupBdurationBonus,
-                    laserUnlocked: upgradeBonuses.laserUnlocked,
-                };
+                this.bonuses = createBonuses();
                 this.lives = PLAYER_INITIAL_LIVES + this.bonuses.hpBonus;
                 this.maxLives = PLAYER_INITIAL_LIVES + this.bonuses.hpBonus;
                 this.armor = 0;
-                this.maxArmor = 5 + this.bonuses.armorBonus;
+                this.maxArmor = MAX_ARMOR + this.bonuses.armorBonus;
                 this.energy = 0;
                 this.score = 0;
                 this.alive = true;
@@ -720,10 +744,11 @@
                                 // 满血复活，2秒无敌（bonuses已死亡时重置，重新计算maxLives/maxArmor）
                                 this.alive = true;
                                 this.maxLives = PLAYER_INITIAL_LIVES + this.bonuses.hpBonus;
-                                this.maxArmor = 5 + this.bonuses.armorBonus;
+                                this.maxArmor = MAX_ARMOR + this.bonuses.armorBonus;
                                 this.lives = this.maxLives;
                                 this.armor = 0;
                                 this.energy = 0;
+                                this.ultimateTriggered = false;   // 复活清掉未消费的终极技
                                 this.invincibleTimer = 2;
                                 // 清除所有临时效果
                                 this.shieldActive = false;
@@ -792,7 +817,8 @@
                 }
                 
                 // 护盾
-                if (keys[this.controls.shield] && this.energy >= SHIELD_COST && !this.shieldActive && this.dodgeCD <= 0) {
+                // 护盾与翻滚独立冷却（不再受 dodgeCD 限制）
+                if (keys[this.controls.shield] && this.energy >= SHIELD_COST && !this.shieldActive) {
                     this.energy -= SHIELD_COST;
                     this.shieldActive = true;
                     this.shieldTimer = SHIELD_DURATION + this.bonuses.shieldBonus;
@@ -802,9 +828,11 @@
                 // 翻滚
                 if (keys[this.controls.dodge] && this.dodgeCD <= 0 && !this.dodgeActive) {
                     this.dodgeActive = true;
-                    const dodgeDur = DODGE_DURATION + this.bonuses.dodgeBonus;
+                    const dodgeDur = DODGE_DURATION + Math.min(this.bonuses.dodgeBonus, DODGE_BONUS_MAX);
                     this.dodgeTimer = dodgeDur;
-                    this.dodgeCD = DODGE_COOLDOWN - this.bonuses.dodgeCDReduction;
+                    // 冷却至少比无敌时长多 DODGE_MIN_GAP，避免叠卡后形成"零间隙无敌"
+                    const reduction = Math.min(this.bonuses.dodgeCDReduction, DODGE_CD_REDUCTION_MAX);
+                    this.dodgeCD = Math.max(dodgeDur + DODGE_MIN_GAP, DODGE_COOLDOWN - reduction);
                     this.invincibleTimer = Math.max(this.invincibleTimer, dodgeDur);
                     keys[this.controls.dodge] = false;
                 }
@@ -856,12 +884,8 @@
                         this.lives = 0;
                         this.alive = false;
                         // 重置卡牌强化效果：死亡后失去所有加成
-                        this.bonuses = {
-                            dodgeBonus: 0, dodgeCDReduction: 0, shieldBonus: 0,
-                            speedPct: 0, hpBonus: 0, armorBonus: 0,
-                            fireRatePct: 0, bulletSpeedPct: 0, powerupBdurationBonus: 0,
-                            laserUnlocked: false,
-                        };
+                        this.bonuses = createBonuses();
+                        this.ultimateTriggered = false;   // 死亡清掉未消费的终极技
                         spawnExplosion(this.x, this.y, 40, '#ffaa00', 5, 300);
                         // 双人模式：若队友存活，启动10秒复活倒计时
                         if (isCoopMode) {
@@ -1683,10 +1707,7 @@
                     if (AABB(b, boss)) {
                         b.lifetime = -1;
                         boss.takeDamage(b.damage);
-                        if (!boss.alive) {
-                            totalScore += 200;
-                            for (const p of players) p.score += 200;
-                        }
+                        // 击杀计分统一放到 checkGameEnd 的 bossDefeated 分支（全队共 BOSS_SCORE 分）
                     }
                 }
             }
@@ -1697,8 +1718,9 @@
                 for (const p of players) {
                     if (!p.alive) continue;
                     if (AABB(b, p)) {
-                        b.lifetime = -1;
+                        b.lifetime = -1;   // 命中即消失
                         p.takeDamage(1);
+                        break;             // 一颗子弹只结算一名玩家（原来会把两人一起打）
                     }
                 }
             }
@@ -1739,6 +1761,7 @@
                         spawnExplosion(e.x, e.y, 15, '#ff6600', 3, 150);
                         p.takeDamage(1);
                         onEnemyKilled('A');
+                        break;             // 同一架自爆机只结算一次（原来会重复计杀）
                     }
                 }
             }
@@ -1825,8 +1848,8 @@
 
         function update(dt) {
             // 调试快捷键：按 '2' 直接跳到第二关
-            if (gameState === 'playing' && keys['2'] && currentLevel !== 2) {
-                keys['2'] = false;
+            if (DEV_MODE && gameState === 'playing' && keys['Digit2'] && currentLevel !== 2) {
+                keys['Digit2'] = false;
                 currentLevel = 2;
                 wave = 0;
                 bossDefeated = false;
@@ -1845,8 +1868,8 @@
             }
             
             // 调试快捷键：按 '1' 暂停游戏并打开升级卡牌
-            if (gameState === 'playing' && keys['1'] && upgradeState === 'none') {
-                keys['1'] = false;
+            if (DEV_MODE && gameState === 'playing' && keys['Digit1'] && upgradeState === 'none') {
+                keys['Digit1'] = false;
                 upgradeCards = pickUpgradeCards();
                 resetUpgradeSel();
                 upgradeConfirmTimer = 0;
@@ -1874,6 +1897,11 @@
                     for (let dir = 0; dir < maxDir; dir++) {
                         const keyList = dir === 0 ? keysP.up : dir === 1 ? keysP.down : dir === 2 ? keysP.left : keysP.right;
                         if (keyList.some(k => keys[k])) { heldDir = dir; break; }
+                    }
+                    // 卡牌界面弹出的瞬间还在按着的键不算选择：必须松手后重新按下
+                    if (sel.needsRelease) {
+                        if (heldDir < 0) sel.needsRelease = false;
+                        continue;
                     }
                     
                     if (heldDir >= 0) {
@@ -1981,6 +2009,9 @@
             
             // 更新粒子
             particles = particles.filter(p => p.update(dt));
+
+            // 更新飘字
+            floatingTexts = floatingTexts.filter(t => { t.y -= 32 * dt; t.life -= dt; return t.life > 0; });
             
             // 生成敌人 (非BOSS阶段 & 非关卡过渡)
             if (!boss && !bossDefeated && !levelTransitioning) {
@@ -2017,31 +2048,29 @@
                 }
             }
             
-            } // 结束升级阶段的暂停块
-            
-            // 玩家激光武器碰撞（在升级阶段也生效，用于视觉效果同步）
-            for (const p of players) {
-                if (p.laserWeaponTimer > 0 && p.alive) {
-                    // 激光对敌人造成持续伤害
-                    for (const e of enemies) {
-                        if (!e.alive) continue;
-                        if (Math.abs(e.x - p.x) < 25 && e.y < p.y) {
-                            if (e.takeDamage(1 * dt * 10)) {
-                                onEnemyKilled(e.type);
+                // 玩家激光武器持续伤害（必须在暂停块内：卡牌界面期间不再结算伤害）
+                for (const p of players) {
+                    if (p.laserWeaponTimer > 0 && p.alive) {
+                        for (const e of enemies) {
+                            if (!e.alive) continue;
+                            if (Math.abs(e.x - p.x) < 25 && e.y < p.y) {
+                                if (e.takeDamage(1 * dt * 10)) {
+                                    onEnemyKilled(e.type);
+                                }
                             }
                         }
-                    }
-                    if (boss && boss.alive && Math.abs(boss.x - p.x) < 45 && boss.y < p.y) {
-                        boss.takeDamage(1 * dt * 10);
+                        if (boss && boss.alive && Math.abs(boss.x - p.x) < 45 && boss.y < p.y) {
+                            boss.takeDamage(1 * dt * 10);
+                        }
                     }
                 }
-            }
-            
+            } // 结束升级阶段的暂停块
+
             // 游戏结束判定
             checkGameEnd(dt);
             
             // 波次清空后 → 触发卡牌强化（仅在非Boss波清空后）
-            if (waveCardPending && upgradeState === 'none' && !bossDefeated) {
+            if (waveCardPending && upgradeState === 'none' && !bossDefeated && gameState === 'playing') {
                 waveCardPending = false;
                 upgradeCards = pickUpgradeCards();
                 resetUpgradeSel();
@@ -2053,35 +2082,41 @@
         }
 
         function checkGameEnd(dt) {
-            // 所有玩家死亡：双人模式立即结算，单人模式等待复活倒计时
-            const allDead = isCoopMode
-                ? players.every(p => !p.alive)
-                : players.every(p => !p.alive && p.respawnTimer <= 0);
+            // 所有玩家阵亡即结算：双人模式同样是「两人同时倒下」立刻 GAME OVER（v0.15 设定）
+            const allDead = players.every(p => !p.alive);
             if (allDead) {
                 gameState = 'gameover';
                 showEndScreen('GAME OVER', 'game-over-title', '重新开始');
                 return;
             }
             
-            // BOSS被击杀
-            if (boss && !boss.alive && !bossDefeated && upgradeState === 'none') {
+            // BOSS 被击杀（不再依赖 upgradeState：卡牌界面开着时也要正常结算，否则会无限刷 BOSS）
+            if (boss && !boss.alive && !bossDefeated) {
                 bossDefeated = true;
+                // 击杀分：全队共 BOSS_SCORE 分，按人数均分，保证 totalScore === 个人分之和
+                const bossShare = Math.round(BOSS_SCORE / Math.max(1, players.length));
+                for (const p of players) p.score += bossShare;
+                totalScore = players.reduce((s, p) => s + p.score, 0);
                 // 清除所有敌人、子弹、激光
                 enemies = [];
                 bullets = bullets.filter(b => b.owner !== 'enemy');
                 laserBeams = [];
-                
+
                 if (currentLevel >= 2) {
                     // 第二关：直接胜利，跳过卡牌界面
                     upgradeState = 'done';
                     victoryTimer = 0;
                 } else {
-                    // 第一关：触发升级卡牌选择
-                    upgradeCards = pickUpgradeCards();
-                    resetUpgradeSel();
-                    upgradeConfirmTimer = 0;
+                    // 第一关：进入卡牌强化（若卡牌界面已开着则复用，不重复抽）
+                    if (upgradeState !== 'selecting' && upgradeState !== 'confirming') {
+                        upgradeCards = pickUpgradeCards();
+                        resetUpgradeSel();
+                        upgradeConfirmTimer = 0;
+                        upgradeState = 'selecting';
+                    }
+                    // 确认后统一走「关卡过渡 → 第二关」
                     upgradeFromDebug = false;
-                    upgradeState = 'selecting';
+                    upgradeFromWave = false;
                 }
             }
             
@@ -2166,6 +2201,17 @@
             
             // 渲染粒子
             for (const p of particles) p.render(CTX);
+
+            // 渲染飘字提示
+            for (const t of floatingTexts) {
+                CTX.save();
+                CTX.globalAlpha = Math.min(1, t.life);
+                CTX.font = 'bold 16px "Courier New"';
+                CTX.textAlign = 'center';
+                CTX.fillStyle = t.color;
+                CTX.fillText(t.text, t.x, t.y);
+                CTX.restore();
+            }
             
             // 渲染敌人
             for (const e of enemies) e.render(CTX);
@@ -2458,9 +2504,9 @@
                 CTX.font = 'bold 14px "Courier New"';
                 CTX.fillText('P1 技能', 15, y); y += 18;
                 
-                const shieldReady = p1.energy >= SHIELD_COST && p1.dodgeCD <= 0;
+                const shieldReady = p1.energy >= SHIELD_COST;
                 CTX.fillStyle = shieldReady ? '#44ff44' : '#ff4444';
-                CTX.fillText('护盾(G): ' + (shieldReady ? '就绪' : '冷却中'), 15, y); y += 18;
+                CTX.fillText('护盾(G): ' + (shieldReady ? '就绪' : '能量不足'), 15, y); y += 18;
                 
                 const dodgeReady = p1.dodgeCD <= 0;
                 CTX.fillStyle = dodgeReady ? '#44ff44' : '#ffaa00';
@@ -2475,9 +2521,9 @@
                 CTX.font = 'bold 14px "Courier New"';
                 CTX.fillText('P2 技能', W - 15, y); y += 18;
                 
-                const shieldReady = p2.energy >= SHIELD_COST && p2.dodgeCD <= 0;
+                const shieldReady = p2.energy >= SHIELD_COST;
                 CTX.fillStyle = shieldReady ? '#44ff44' : '#ff4444';
-                CTX.fillText('护盾(\'): ' + (shieldReady ? '就绪' : '冷却中'), W - 15, y); y += 18;
+                CTX.fillText('护盾(\'): ' + (shieldReady ? '就绪' : '能量不足'), W - 15, y); y += 18;
                 
                 const dodgeReady = p2.dodgeCD <= 0;
                 CTX.fillStyle = dodgeReady ? '#44ff44' : '#ffaa00';
@@ -2527,6 +2573,13 @@
         function renderUpgradeCards() {
             const cardCount = (upgradeCards && upgradeCards.length) ? upgradeCards.length : 0;
             if (cardCount < 1) return;
+
+            // 小窗口自适应：按可用空间等比缩放卡牌区，标题/提示让到上下边缘
+            const CARD_W = 200, CARD_H = 150, CARD_GAP = 40;
+            const layoutW = CARD_W * 2 + CARD_GAP * 2 + 40;
+            const layoutH = CARD_H * 2 + (CARD_GAP + 70) * 2 + 40;
+            const fitScale = Math.min(1, (W - 24) / layoutW, (H - 130) / layoutH);
+            const smallLayout = fitScale < 1;
             
             // 半透明遮罩
             CTX.save();
@@ -2534,29 +2587,32 @@
             CTX.fillRect(0, 0, W, H);
             
             // 标题
-            CTX.font = 'bold 36px "Courier New"';
+            const titleY = smallLayout ? 22 : H / 2 - 20;
+            const titleSize = smallLayout ? 20 : 36;
+            CTX.font = 'bold ' + titleSize + 'px "Courier New"';
             CTX.textAlign = 'center';
             CTX.textBaseline = 'middle';
             CTX.fillStyle = '#ffdd00';
             CTX.shadowColor = '#ff8800';
-            CTX.shadowBlur = 20;
-            CTX.fillText('选择强化卡牌', W / 2, H / 2 - 20);
+            CTX.shadowBlur = smallLayout ? 10 : 20;
+            CTX.fillText('选择强化卡牌', W / 2, titleY);
             CTX.shadowBlur = 0;
-            
+
             const hintText = isCoopMode ? 'P1:WASD  P2:IJKL (按住1秒)' : '按住 方向键 选择 (按住1秒)';
-            CTX.font = 'bold 16px "Courier New"';
+            const hintY = smallLayout ? H - 14 : H / 2 + 20;
+            CTX.font = 'bold ' + (smallLayout ? 12 : 16) + 'px "Courier New"';
             CTX.fillStyle = '#cccccc';
-            CTX.fillText(hintText, W / 2, H / 2 + 20);
-            
+            CTX.fillText(hintText, W / 2, hintY);
+
             if (upgradeState === 'confirming') {
                 CTX.fillStyle = '#44ff44';
-                CTX.font = 'bold 24px "Courier New"';
-                CTX.fillText('✦ 强化成功! ✦', W / 2, H / 2 + 55);
+                CTX.font = 'bold ' + (smallLayout ? 16 : 24) + 'px "Courier New"';
+                CTX.fillText('✦ 强化成功! ✦', W / 2, smallLayout ? H / 2 : H / 2 + 55);
             }
             
             // 动态卡牌位置（根据实际数量自适应）
-            const cardW = 200, cardH = 150;
-            const gap = 40;
+            const cardW = CARD_W, cardH = CARD_H;
+            const gap = CARD_GAP;
             const labelNames = ['W / I', 'S / K', 'A / J', 'D / L'];
             
             let positions;
@@ -2588,6 +2644,13 @@
                 ];
             }
             
+            if (fitScale < 1) {
+                CTX.save();
+                CTX.translate(W / 2, H / 2 + 30);
+                CTX.scale(fitScale, fitScale);
+                CTX.translate(-W / 2, -(H / 2 + 30));
+            }
+
             for (let i = 0; i < cardCount; i++) {
                 const pos = positions[i];
                 const card = upgradeCards[i];
@@ -2723,12 +2786,15 @@
                 }
             }
             
+            if (fitScale < 1) CTX.restore();
             CTX.restore();
         }
 
         function renderUI() {
             if (gameState === 'start') return;
-            
+            // GAME OVER / VICTORY：保留最后一帧战场画面，不再整屏清黑
+            if (gameState === 'gameover' || gameState === 'victory') return;
+
             CTX.fillStyle = '#000000';
             CTX.fillRect(0, 0, W, H);
         }
@@ -2756,8 +2822,8 @@
             // P1始终存在
             players = [
                 new Player(1, {
-                    up: 'w', down: 's', left: 'a', right: 'd',
-                    shoot: 'f', shield: 'g', dodge: 'v', ultimate: 'c'
+                    up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD',
+                    shoot: 'KeyF', shield: 'KeyG', dodge: 'KeyV', ultimate: 'KeyC'
                 })
             ];
             players[0].x = W * (coop ? 0.3 : 0.5);
@@ -2766,8 +2832,8 @@
             // P2仅在双人模式下创建
             if (coop) {
                 players.push(new Player(2, {
-                    up: 'i', down: 'k', left: 'j', right: 'l',
-                    shoot: ';', shield: "'", dodge: '/', ultimate: '.'
+                    up: 'KeyI', down: 'KeyK', left: 'KeyJ', right: 'KeyL',
+                    shoot: 'Semicolon', shield: 'Quote', dodge: 'Slash', ultimate: 'Period'
                 }));
                 players[1].x = W * 0.7;
                 players[1].y = py;
@@ -2778,6 +2844,7 @@
             powerups = [];
             particles = [];
             laserBeams = [];
+            floatingTexts = [];
             boss = null;
             wave = 0;
             waveEnemiesSpawned = 0;
@@ -2797,15 +2864,8 @@
             currentLevel = 1;
             levelTransitionTimer = 0;
             levelTransitioning = false;
-            victoryTimer = 0;
             
-            // 重置升级系统
-            upgradeBonuses = {
-                dodgeBonus: 0, dodgeCDReduction: 0, shieldBonus: 0,
-                speedPct: 0, hpBonus: 0, armorBonus: 0,
-                fireRatePct: 0, bulletSpeedPct: 0, powerupBdurationBonus: 0,
-                laserUnlocked: false,
-            };
+            // 重置升级系统（每位玩家的加成由 new Player → createBonuses() 生成，均为 0）
             upgradeState = 'none';
             upgradeCards = [];
             resetUpgradeSel();
@@ -2840,6 +2900,7 @@
         // ==================== 启动 ====================
         window.addEventListener('resize', resizeCanvas);
         
+        // 「重新开始」只在这里绑一次（HTML 里的 onclick 已移除，避免一次点击跑两遍 initGame）
         document.getElementById('end-btn').addEventListener('click', restartGame);
 
         // 加载图片并开始
