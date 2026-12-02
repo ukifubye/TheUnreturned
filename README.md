@@ -18,7 +18,8 @@
 ├── index.html              # 版本入口（选版本、看操作说明）
 ├── beta/                   # Beta 版，自包含
 │   ├── index.html          # 游戏本体（单文件：内嵌 CSS + JS + Web Audio）
-│   └── images/             # 精灵素材（已压缩，共 ~365 KB）
+│   └── images/sprites.png  # 唯一素材：7 个精灵拼成的图集，362 KB / 1 次请求
+├── tools/build_spritesheet.py  # 从原始大图重采样并生成图集（可复现）
 ├── docs/产品开发文档.md      # 设计文档与完整版本历史（v0.1 → v0.23）
 ├── README.md
 ├── .nojekyll
@@ -45,9 +46,17 @@ python3 -m http.server 8000   # 打开 http://localhost:8000
 
 ## 性能说明
 
-`beta/images/` 的精灵已按实际屏幕绘制尺寸（最大 300px，覆盖 2x/3x 屏）重采样并优化压缩：素材总量 **10.2 MB → 365 KB**。
-原图是 1328²～2048² 的大图，而游戏里只画到 48～120 px，纯属浪费；GitHub Pages 从国内拉大文件又极慢
-（实测 ~80 KB/s，单张 BossB 就要 58 秒，7 张图累计两分钟以上——这就是"加载非常慢"的原因）。
+加载慢的两个根因都处理掉了：
+
+1. **素材尺寸**：原图是 1328²～2048² 的 AI 出图，游戏里只画到 48～120 px。现在按「实际绘制尺寸 × 2.5～3」重采样（覆盖 2x/3x 屏），10.2 MB → 362 KB。
+2. **请求数**：原来是 7 张图逐个下载，国内访问 GitHub Pages 时每张都有 ~300 ms TTFB 且排队累加（实测 460→2900 ms 递增）。现在 7 个精灵拼成一张 `sprites.png`，**只发 1 次请求**；代码里用 `SPRITE_RECTS` 源矩形从图集裁切，接口与原来一致。
+
+改素材后重新生成图集（source 指向解压的 build 目录里的 `images/`，含 7 张原图）：
+
+```bash
+python3 tools/build_spritesheet.py /path/to/build/images
+# 把打印出的 SPRITE_RECTS 粘回 beta/index.html
+```
 
 ## 版本
 

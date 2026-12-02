@@ -434,34 +434,38 @@
             source.stop(t + 1.2);
         }
 
-        // ==================== 图片加载 ====================
-        const IMG = {};
-        const imgPaths = {
-            p1: 'images/P1.png',
-            p2: 'images/P2.png',
-            boss: 'images/boss.png',
-            bossB: 'images/BossB.png',
-            cannon: 'images/cannon.png',
-            missileImg: 'images/missle.png',
-            laserImg: 'images/laser.png',
+        // ==================== 图片加载（单张 sprite sheet，仅 1 次请求） ====================
+        // 图集由 tools/build_spritesheet.py 生成：精灵先按实际绘制尺寸重采样，再拼成一张图
+        const SHEET_SRC = 'images/sprites.png';
+        const SPRITE_RECTS = {
+            bossB:      [  4,   4, 300, 300],
+            boss:       [312,   4, 300, 300],
+            cannon:     [  4, 312, 150, 150],
+            p1:         [162, 312, 144, 144],
+            p2:         [314, 312, 144, 144],
+            missileImg: [466, 312, 132, 132],
+            laserImg:   [606, 312, 120, 120],
         };
-
-        let imagesLoaded = 0;
-        let imagesTotal = Object.keys(imgPaths).length;
+        const IMG = {};          // key -> 同一张图集（保持原接口语义）
+        let sheetReady = false;
 
         function loadImages() {
             return new Promise((resolve) => {
-                if (imagesTotal === 0) { resolve(); return; }
-                for (const [key, path] of Object.entries(imgPaths)) {
-                    const img = new Image();
-                    img.onload = img.onerror = () => {
-                        imagesLoaded++;
-                        if (imagesLoaded >= imagesTotal) resolve();
-                    };
-                    img.src = path;
-                    IMG[key] = img;
-                }
+                const img = new Image();
+                img.onload = () => { sheetReady = img.naturalWidth > 0; resolve(); };
+                img.onerror = () => { sheetReady = false; resolve(); };
+                img.src = SHEET_SRC;
+                for (const key of Object.keys(SPRITE_RECTS)) IMG[key] = img;
             });
+        }
+
+        // 以 (0,0) 为中心绘制精灵，目标尺寸 w×h；图集未就绪时返回 false，调用方走备用画法
+        function drawSprite(ctx, key, w, h) {
+            const r = SPRITE_RECTS[key];
+            const img = IMG[key];
+            if (!sheetReady || !r || !img) return false;
+            ctx.drawImage(img, r[0], r[1], r[2], r[3], -w / 2, -h / 2, w, h);
+            return true;
         }
 
         // ==================== 输入处理 ====================
@@ -878,10 +882,7 @@
                 }
                 
                 // 绘制战机
-                const pimg = IMG[this.id === 1 ? 'p1' : 'p2'];
-                if (pimg && pimg.complete && pimg.naturalWidth > 0) {
-                    ctx.drawImage(pimg, -this.w/2, -this.h/2, this.w, this.h);
-                } else {
+                if (!drawSprite(ctx, this.id === 1 ? 'p1' : 'p2', this.w, this.h)) {
                     // 备用绘制
                     const color = this.id === 1 ? '#00aaff' : '#ff6600';
                     ctx.fillStyle = color;
@@ -1153,15 +1154,13 @@
                     ctx.shadowBlur = 0;
                 }
                 
-                // 按类型使用不同图片
-                let img = null;
-                if (this.type === 'B') img = IMG['cannon'];
-                else if (this.type === 'C') img = IMG['missileImg'];
-                else if (this.type === 'D') img = IMG['laserImg'];
-                // Type A: 三角形，不用图片
-                
-                if (img && img.complete && img.naturalWidth > 0) {
-                    ctx.drawImage(img, -this.w/2, -this.h/2, this.w, this.h);
+                // 按类型取图集精灵（Type A 用像素画法，不用图片）
+                const imgKey = this.type === 'B' ? 'cannon'
+                             : this.type === 'C' ? 'missileImg'
+                             : this.type === 'D' ? 'laserImg' : null;
+
+                if (imgKey && drawSprite(ctx, imgKey, this.w, this.h)) {
+                    // 已由图集绘制
                 } else if (this.type === 'A') {
                     // A型：像素风格冲撞无人机
                     const px = 3; // 像素块尺寸
@@ -1536,10 +1535,7 @@
                     ctx.shadowBlur = 0;
                 }
                 
-                const bimg = this.bossLevel >= 2 ? IMG['bossB'] : IMG['boss'];
-                if (bimg && bimg.complete && bimg.naturalWidth > 0) {
-                    ctx.drawImage(bimg, -this.w/2, -this.h/2, this.w, this.h);
-                } else {
+                if (!drawSprite(ctx, this.bossLevel >= 2 ? 'bossB' : 'boss', this.w, this.h)) {
                     ctx.fillStyle = this.phase === 1 ? '#cc0000' : '#ff4444';
                     ctx.fillRect(-this.w/2, -this.h/2, this.w, this.h);
                     ctx.strokeStyle = '#ffaa00';
